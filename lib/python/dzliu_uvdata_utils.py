@@ -645,14 +645,17 @@ def estimate_tclean_params(
     # determine fov and imsize
     if fov is None:
         if field and (field != ''):
-            if re.match(r'^[0-9,]+$', field):
+            if re.match(r'^[0-9]+[0-9,]*$', field):
                 field_ints = list(map(int, field.split(',')))
-                result = aU.plotmosaic(vis, doplot=False, pblevel=pblevel, intent=intent, spw=spw, field=field_ints, verbose=False) # sourceid is for ephemeris object
+                result = aU.plotmosaic(vis, doplot=False, pblevel=pblevel, intent=intent, spw=spw, field=field_ints, verbose=False)
             else:
-                result = aU.plotmosaic(vis, doplot=False, pblevel=pblevel, intent=intent, spw=spw, sourceid=field, verbose=False) # sourceid is for ephemeris object
+                result = aU.plotmosaic(vis, doplot=False, pblevel=pblevel, intent=intent, spw=spw, sourceid=field, verbose=False)
+                # 20260212 <TODO> More than one source ID matches this name: [0 1 2 3 4 5].  Try again using one of these.
             tclean_params['field'] = field
         else: # assuming that this vis data only contains science target fields
             result = aU.plotmosaic(vis, doplot=False, pblevel=pblevel, intent=intent, spw=spw, verbose=False)
+        if result is None:
+            raise Exception('Error! The input field {!r} is either not or duplicated in the FIELD table of the MS data {!r}'.format(field, vis))
         centralField, raMax, raMin, decMax, decMin = result
         # ra dec Min Max are in arcsec
         imsize = [int(np.ceil(abs(raMax-raMin)/cellsize)), # no need `*np.cos(np.deg2rad((decMax+decMin)/2.0))`
@@ -762,7 +765,10 @@ def selfcal_continuum_data(
     # make initial clean
     if verbose:
         print('Estimating tclean params:')
-    tclean_params = estimate_tclean_params(vis, intent=intent, field=field, spw=spw, cell=cell, maximsize=maximsize) # cannot specify spw=spw because aU.pickCellSize issue ('meanfreq = mymsmd.meanfreq(int(spw))')
+    try:
+        tclean_params = estimate_tclean_params(vis, intent=intent, field=field, spw=spw, cell=cell, maximsize=maximsize) # cannot specify spw=spw because aU.pickCellSize issue ('meanfreq = mymsmd.meanfreq(int(spw))')
+    except Exception as e:
+        raise Exception(e)
     if phasecenter != '':
         tclean_params['phasecenter'] = phasecenter
     if verbose:

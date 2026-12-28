@@ -13,6 +13,9 @@
 #     sys.path.append('/Users/dzliu/Cloud/Github/Crab.Toolkit.CASA/lib/python')
 #     import dzliu_concat; reload(dzliu_concat); dzliu_concat.dzliu_concat(dataset_ms)
 # 
+# Last updates
+#     20260611: check mosaic part duplication
+# 
 from __future__ import print_function
 import os, sys, re, json, copy, timeit, shutil
 import numpy as np
@@ -100,6 +103,22 @@ def dzliu_concat(vis,
     if output_dir != '.':
         if not os.path.isdir(output_dir):
             os.makedirs(output_dir)
+
+    # check mosaic part duplication (20260611)
+    # for example, if "split_Field-1_spw3_width17kms.ms", "split_Field-1_spw3_width17kms_mosaic_1.ms", "split_Field-1_spw3_width17kms_mosaic_2.ms"
+    # are all in the vis list, then only take "split_Field-1_spw3_width17kms.ms".
+    if isinstance(vis, (list, tuple)):
+        vis_list = list(vis)
+        vis_list2 = []
+        for vis_item in vis_list:
+            name_match = re.match(r'(.*)(_mosaic_[0-9]+)\.ms', vis_item)
+            if name_match:
+                mosaic_ms = name_match.group(1)+'.ms'
+                if mosaic_ms in vis_list:
+                    continue
+            vis_list2.append(vis_item)
+        if len(vis_list2) > 0:
+            vis = vis_list2
     
     # then concatenate
     concat_parameters = {}

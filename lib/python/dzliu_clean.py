@@ -20,6 +20,8 @@ Last updates
 - 2021-03-15: added fix_zero_rest_frequency
 - 2021-06-10: fixed CASA 6 import issue
 - 2022-06-15: updating to use "dzliu_clean_utils.py"
+- 2025-11-02: added uvtaper
+- 2026-06-10: multifield
 
 Example
 -------
@@ -146,17 +148,18 @@ def print2(message):
 
 
 # 
-# def NpEncoder, needed for json.dump
+# def NumpyEncoder
 # 
-class NpEncoder(json.JSONEncoder):
+class NumpyEncoder(json.JSONEncoder):
+    """ Special json encoder for numpy types """
     def default(self, obj):
         if isinstance(obj, np.integer):
             return int(obj)
-        if isinstance(obj, np.floating):
+        elif isinstance(obj, np.floating):
             return float(obj)
-        if isinstance(obj, np.ndarray):
+        elif isinstance(obj, np.ndarray):
             return obj.tolist()
-        return super(NpEncoder, self).default(obj)
+        return super(NumpyEncoder, self).default(obj)
 
 
 
@@ -376,7 +379,16 @@ def find_lab_line_name_and_freq(line_name = ''):
 #   NOTE: mstransform does not support multiple channel ranges per spectral window (';'). -- https://casa.nrao.edu/docs/taskref/mstransform-task.html
 #   so now I use split() and average bins in each spw, then produce a ms with multiple spws, each spw has only single channel. 
 # 
-def split_continuum_visibilities(dataset_ms, output_ms, galaxy_name, galaxy_redshift = None, line_name = None, line_velocity = None, line_velocity_width = None):
+def split_continuum_visibilities(
+        dataset_ms, 
+        output_ms, 
+        galaxy_name, 
+        galaxy_redshift = None, 
+        line_name = None, 
+        line_velocity = None, 
+        line_velocity_width = None, 
+        timebin = '30s', 
+    ):
     # 
     # Requires CASA module/function tb, default, inp, saveinputs, mstransform.
     # 
@@ -585,11 +597,11 @@ def split_continuum_visibilities(dataset_ms, output_ms, galaxy_name, galaxy_reds
             split_parameters['datacolumn'] = datacolumn
             split_parameters['width'] = chan1-chan0+1
             split_parameters['keepflags'] = False
-            split_parameters['timebin'] = '30s'
+            split_parameters['timebin'] = timebin # '30s'
             print2('split_parameters = %s'%(split_parameters))
             
             with open(os.path.dirname(output_ms)+os.sep+'saved_split_continuum_visibilities_task_split_inputs_for_continuum_spw%d_chan%d_%d.json'%(i, chan0, chan1), 'w') as fp:
-                json.dump(split_parameters, fp, indent = 4, cls = NpEncoder)
+                json.dump(split_parameters, fp, indent=4, cls=NumpyEncoder)
             
             split(**split_parameters)
             
@@ -606,7 +618,7 @@ def split_continuum_visibilities(dataset_ms, output_ms, galaxy_name, galaxy_reds
     print2('concat_parameters = %s'%(concat_parameters))
     
     with open(os.path.dirname(output_ms)+os.sep+'saved_split_continuum_visibilities_task_concat_inputs_for_continuum.json', 'w') as fp:
-        json.dump(concat_parameters, fp, indent = 4, cls = NpEncoder)
+        json.dump(concat_parameters, fp, indent=4, cls=NumpyEncoder)
     
     concat(**concat_parameters)
     
@@ -629,7 +641,18 @@ def split_continuum_visibilities(dataset_ms, output_ms, galaxy_name, galaxy_reds
 # 
 # def split_line_visibilities
 # 
-def split_line_visibilities(dataset_ms, output_ms, galaxy_name, line_name, line_velocity, line_velocity_width, line_velocity_resolution):
+def split_line_visibilities(
+        dataset_ms, 
+        output_ms, 
+        galaxy_name, 
+        galaxy_redshift, 
+        line_name, 
+        line_velocity, 
+        line_velocity_width, 
+        line_velocity_resolution, 
+        spw = '', 
+        timebin = '30s', 
+    ):
     # 
     # Requires CASA module/function tb, default, inp, saveinputs, mstransform.
     # 
@@ -701,7 +724,17 @@ def split_line_visibilities(dataset_ms, output_ms, galaxy_name, line_name, line_
         # find line name from lab line list
         lab_line_name, lab_line_freq = find_lab_line_name_and_freq(line_name)
         #linefreq = lab_line_freq*(1.0-(line_velocity/2.99792458e5))*1e9 # Hz, for velocity with radio definition
+        if galaxy_redshift is not None and line_velocity is None:
+            line_velocity = 2.99792458e5 * galaxy_redshift
         linefreq = lab_line_freq/(1.0+(line_velocity/2.99792458e5))*1e9 # Hz, for velocity with optical definition
+        # 
+        if line_velocity_width is None:
+            print2('line_velocity_width is None, setting it to 1000 km/s')
+            line_velocity_width = 1000.0
+        if line_velocity_width > 0.0:
+            linefreqwidth = (line_velocity_width/2.99792458e5) * linefreq
+        else:
+            raise Exception('The line_velocity_width must be positive for extracting a line cube! It is %s'%(line_velocity_width))
         # 
         # find which spw(s) contain(s) the target line
         for i in valid_spw_indicies:
@@ -711,7 +744,7 @@ def split_line_visibilities(dataset_ms, output_ms, galaxy_name, line_name, line_
             spw_ref_chan = spw_ref_chan_col[i]
             print2('spw_%d, ref_chan %d, ref_freq %.3e Hz, chan_freq %.3e .. %.3e Hz (%d), chan_width %.3e Hz'%(i, spw_ref_chan, spw_ref_freq, np.max(spw_chan_freq_list), np.min(spw_chan_freq_list), len(spw_chan_freq_list), np.min(spw_chan_width_list) ) )
             # find the target line in these spw
-            if linefreq >= np.min(spw_chan_freq_list) and linefreq <= np.max(spw_chan_freq_list):
+            if (linefreq+linefreqwidth/2.0) >= np.min(spw_chan_freq_list) and (linefreq-linefreqwidth/2.0) <= np.max(spw_chan_freq_list):
                 # found our target line within this spw
                 #ref_freq_Hz = spw_ref_freq
                 lineSpwIds.append(i)
@@ -748,6 +781,20 @@ def split_line_visibilities(dataset_ms, output_ms, galaxy_name, line_name, line_
     #if len(lineSpwIds) >= 2:
     #    print2('Warning! More than one spws contain the line, we will take the average REF_FREQUENCY.')
     #    ref_freq_Hz = np.mean(lineSpwRefFreqs)
+    
+    # if user has selected spw, then use it
+    if spw is not None and spw != '':
+        userSpwIds = np.array(spw.split(',')).astype(int)
+        userSelectSpw = []
+        for userSpwId in userSpwIds:
+            if userSpwId not in lineSpwIds:
+                raise Exception('Error! The input user spw %s does not match the valid spw (%s)'%(spw, str(lineSpwIds)))
+            userSelectSpw = lineSpwIds.index(userSpwId)
+        lineSpwIds = [lineSpwIds[t] for t in userSelectSpw]
+        lineSpwChanWidths = [lineSpwChanWidths[t] for t in userSelectSpw]
+        lineSpwChanFreqs = [lineSpwChanFreqs[t] for t in userSelectSpw]
+        lineSpwRefFreqs = [lineSpwRefFreqs[t] for t in userSelectSpw]
+        lineSpwRefChans = [lineSpwRefChans[t] for t in userSelectSpw]
     
     # if linefreq is not given by the line_name, then set it to the center of bandwidth
     t_max_freq = np.max([np.max(t) for t in lineSpwChanFreqs])
@@ -888,7 +935,7 @@ def split_line_visibilities(dataset_ms, output_ms, galaxy_name, line_name, line_
     mstransform_parameters['outframe'] = 'LSRK'
     mstransform_parameters['veltype'] = 'radio'
     mstransform_parameters['timeaverage'] = True
-    mstransform_parameters['timebin'] = '30s'
+    mstransform_parameters['timebin'] = timebin # '30s'
     # 
     # Reset tclean parameters
     # 
@@ -907,7 +954,7 @@ def split_line_visibilities(dataset_ms, output_ms, galaxy_name, line_name, line_
     #mstransform()
     
     with open(os.path.dirname(output_ms)+os.sep+'saved_mstransform_inputs.json', 'w') as fp:
-        json.dump(mstransform_parameters, fp, indent = 4, cls = NpEncoder)
+        json.dump(mstransform_parameters, fp, indent=4, cls=NumpyEncoder)
     
     mstransform(**mstransform_parameters)
     
@@ -916,6 +963,12 @@ def split_line_visibilities(dataset_ms, output_ms, galaxy_name, line_name, line_
     
     # 
     restore_casalog_origin()
+    
+    # 
+    return_dict = dict(
+        linefreq = linefreq,
+    )
+    return return_dict
 
 
 
@@ -948,7 +1001,10 @@ def arcsec2float(arcsec_str):
 # 
 def prepare_clean_parameters(vis, imagename, imcell = None, imsize = None, niter = 30000, calcres = True, calcpsf = True, 
                              phasecenter = '', field = '', pbmask = 0.2, pblimit = 0.1, threshold = 0.0, specmode = 'cube', 
-                             beamsize = '', max_imsize = None):
+                             beamsize = '', max_imsize = None, 
+                             weighting = 'natural', robust = 2.0, uvtaper = [],
+                             reffreq = None, 
+                            ):
     # 
     # Requires CASA module/function tb.
     # 
@@ -1075,6 +1131,39 @@ def prepare_clean_parameters(vis, imagename, imcell = None, imsize = None, niter
             # 
         else:
             imcell_arcsec = arcsec2float(imcell)
+
+    # 
+    # get field and phase centers
+    # 
+    matched_field_name, matched_field_indices, matched_field_phasecenters = get_field_phasecenters(vis, field)
+    matched_field_min_RA_deg = np.min(matched_field_phasecenters[0, :])
+    matched_field_max_RA_deg = np.max(matched_field_phasecenters[0, :])
+    matched_field_min_Dec_deg = np.min(matched_field_phasecenters[1, :])
+    matched_field_max_Dec_deg = np.max(matched_field_phasecenters[1, :])
+    print2('matched_field_min_RA_deg = %s'%(matched_field_min_RA_deg))
+    print2('matched_field_max_RA_deg = %s'%(matched_field_max_RA_deg))
+    print2('matched_field_min_Dec_deg = %s'%(matched_field_min_Dec_deg))
+    print2('matched_field_max_Dec_deg = %s'%(matched_field_max_Dec_deg))
+    print2('matched_field_indices = %s'%(str(matched_field_indices)))
+    #print('matched_field_phasecenters.shape', matched_field_phasecenters.shape)
+    #print('matched_field_phasecenters:', matched_field_phasecenters)
+    #raise NotImplementedError()
+    matched_field_RA_str = ['%.6f'%(t) for t in matched_field_phasecenters[0, :]]
+    matched_field_Dec_str = ['%.6f'%(t) for t in matched_field_phasecenters[1, :]]
+    unique_field_RA_str = list(set(matched_field_RA_str))
+    unique_field_Dec_str = list(set(matched_field_Dec_str))
+    print2('unique_field_RA_str = %s'%(str(unique_field_RA_str)))
+    print2('unique_field_Dec_str = %s'%(str(unique_field_Dec_str)))
+    multifield = False
+    if len(matched_field_indices) > 1 and (len(unique_field_RA_str) > 1 or len(unique_field_Dec_str) > 1):
+        multifield = True
+    print2('multifield = %s'%(multifield))
+    if phasecenter == '':
+        if multifield:
+            mosaic_center_RA_deg = (matched_field_min_RA_deg + matched_field_max_RA_deg) / 2.0
+            mosaic_center_Dec_deg = (matched_field_min_Dec_deg + matched_field_max_Dec_deg) / 2.0
+            phasecenter = 'J2000 %.6fdeg %.6fdeg'%(mosaic_center_RA_deg, mosaic_center_Dec_deg)
+            print2('phasecenter = %s (recentered for multifield)'%(phasecenter))
         
     # 
     # check imsize
@@ -1085,26 +1174,11 @@ def prepare_clean_parameters(vis, imagename, imcell = None, imsize = None, niter
         # 
         minantdiam = get_antenn_diameter(vis)
         # 
-        # get field and phase centers
-        # 
-        matched_field_name, matched_field_indices, matched_field_phasecenters = get_field_phasecenters(vis, field)
-        matched_field_min_RA_deg = np.min(matched_field_phasecenters[0, :])
-        matched_field_max_RA_deg = np.max(matched_field_phasecenters[0, :])
-        matched_field_min_Dec_deg = np.min(matched_field_phasecenters[1, :])
-        matched_field_max_Dec_deg = np.max(matched_field_phasecenters[1, :])
-        #print('matched_field_phasecenters.shape', matched_field_phasecenters.shape)
-        #print('matched_field_phasecenters:', matched_field_phasecenters)
-        #raise NotImplementedError()
-        # 
         # calc primary beam
         # 
         pribeam = 1.13  * (2.99792458e8 / ref_freq_Hz / minantdiam / np.pi * 180.0 ) # in units of degrees, see -- https://help.almascience.org/index.php?/Knowledgebase/Article/View/90
         print2('minantdiam = %s [meter]'%(minantdiam))
         print2('pribeam = %s [arcsec]'%(pribeam * 3600.0))
-        print2('matched_field_min_RA_deg = %s'%(matched_field_min_RA_deg))
-        print2('matched_field_max_RA_deg = %s'%(matched_field_max_RA_deg))
-        print2('matched_field_min_Dec_deg = %s'%(matched_field_min_Dec_deg))
-        print2('matched_field_max_Dec_deg = %s'%(matched_field_max_Dec_deg))
         imsize_RA_deg = (matched_field_max_RA_deg - matched_field_min_RA_deg) * np.cos(np.deg2rad((matched_field_max_Dec_deg+matched_field_min_Dec_deg)/2.0)) + 2.0*pribeam
         imsize_Dec_deg = (matched_field_max_Dec_deg - matched_field_min_Dec_deg) + 2.0*pribeam
         imsize_RA = imsize_RA_deg / (imcell_arcsec / 3600.0) # pixels
@@ -1157,11 +1231,12 @@ def prepare_clean_parameters(vis, imagename, imcell = None, imsize = None, niter
     clean_parameters['pbcor'] = True # create both pbcorrected and uncorrected images
     clean_parameters['restoration'] = True
     clean_parameters['restoringbeam'] = 'common' # '%sarcsec'%(synbeam) # Automatically estimate a common beam shape/size appropriate for all planes.
-    #clean_parameters['weighting'] = 'briggs'
-    #clean_parameters['robust'] = '2.0' # robust = -2.0 maps to A=1,B=0 or uniform weighting. robust = +2.0 maps to natural weighting. (robust=0.5 is equivalent to robust=0.0 in AIPS IMAGR.)
+    clean_parameters['weighting'] = weighting # 'briggs'
+    clean_parameters['robust'] = robust # robust = -2.0 maps to A=1,B=0 or uniform weighting. robust = +2.0 maps to natural weighting. (robust=0.5 is equivalent to robust=0.0 in AIPS IMAGR.)
     clean_parameters['nterms'] = 1 # nterms must be ==1 when deconvolver='hogbom' is chosen
     if _version_less_than(casa_version_str, '6.0.0'):
         clean_parameters['chanchunks'] = -1 # This feature is experimental and may have restrictions on how chanchunks is to be chosen. For now, please pick chanchunks so that nchan/chanchunks is an integer. 
+    clean_parameters['uvtaper'] = uvtaper
     clean_parameters['interactive'] = False
     #clean_parameters['savemodel'] = 'virtual' # 'none', 'virtual', 'modelcolumn'. 'virtual' for simple gridding, 'modelcolumn' for gridder='awproject'.
     #niter = 30000
@@ -1177,6 +1252,8 @@ def prepare_clean_parameters(vis, imagename, imcell = None, imsize = None, niter
     clean_parameters['niter'] = niter
     clean_parameters['calcres'] = calcres
     clean_parameters['calcpsf'] = calcpsf
+    if reffreq is not None:
+        clean_parameters['reffreq'] = reffreq # e.g. '115.271GHz'
     
     # 
     # Check mpicasa
@@ -1248,7 +1325,7 @@ def run_tclean_with_clean_parameters(clean_parameters):
     # Print and save inputs (New method)
     # 
     with open(os.path.dirname(imagename)+os.sep+'saved_tclean_inputs.json', 'w') as fp:
-        json.dump(clean_parameters, fp, indent = 4, cls = NpEncoder)
+        json.dump(clean_parameters, fp, indent=4, cls=NumpyEncoder)
     # 
     print2('clean_parameters = %s'%(clean_parameters))
     # 
@@ -1260,14 +1337,14 @@ def run_tclean_with_clean_parameters(clean_parameters):
     # 
     if os.path.isdir(imagename+'.image'):
         print2('Cleaning seems finished sucessfully.')
-        exportfits(imagename+'.image', imagename+'.image.fits')
-        exportfits(imagename+'.image.pbcor', imagename+'.image.pbcor.fits')
-        exportfits(imagename+'.psf', imagename+'.psf.fits')
-        exportfits(imagename+'.pb', imagename+'.pb.fits')
-        exportfits(imagename+'.model', imagename+'.model.fits')
-        exportfits(imagename+'.residual', imagename+'.residual.fits')
+        exportfits(imagename+'.image', imagename+'.image.fits', overwrite=True)
+        exportfits(imagename+'.image.pbcor', imagename+'.image.pbcor.fits', overwrite=True)
+        exportfits(imagename+'.psf', imagename+'.psf.fits', overwrite=True)
+        exportfits(imagename+'.pb', imagename+'.pb.fits', overwrite=True)
+        exportfits(imagename+'.model', imagename+'.model.fits', overwrite=True)
+        exportfits(imagename+'.residual', imagename+'.residual.fits', overwrite=True)
         if os.path.isdir(imagename+'.mask'):
-            exportfits(imagename+'.mask', imagename+'.mask.fits')
+            exportfits(imagename+'.mask', imagename+'.mask.fits', overwrite=True)
     else:
         raise Exception('Error! tclean failed to produce the output image "%s"!'%(imagename+'.image'))
     # 
@@ -1762,6 +1839,7 @@ def dzliu_clean(dataset_ms,
                 galaxy_redshift = None, 
                 make_line_cube = True, 
                 make_continuum = True, 
+                spw = '', 
                 phasecenter = '', 
                 beamsize = '', 
                 line_name = None, 
@@ -1770,9 +1848,14 @@ def dzliu_clean(dataset_ms,
                 line_velocity_resolution = None, 
                 continuum_clean_threshold = 3.5, 
                 line_clean_threshold = 3.5, 
+				weighting = 'natural', 
+                robust = 2.0, 
+                uvtaper = [], 
+                timebin = '30s', 
                 max_imsize = None, 
                 skip_split = False, 
-                overwrite = False):
+                overwrite = False, 
+    ):
     # 
     set_casalog_origin('dzliu_clean')
     
@@ -1804,6 +1887,11 @@ def dzliu_clean(dataset_ms,
         output_name = output_dir+os.sep+re.sub(r'(\.image\.fits|\.pb\.fits|\.fits|\.image)', r'', os.path.basename(output_image))
     else:
         output_name = output_dir+os.sep+'%s'%(galaxy_name_cleaned)
+    
+    if galaxy_redshift is not None and line_velocity is None:
+        line_velocity = 2.99792458e5 * galaxy_redshift # v_opt = cz
+    elif galaxy_redshift is None and line_velocity is not None:
+        galaxy_redshift = 2.99792458e5 / line_velocity
     
     # 
     # Make lists
@@ -1837,20 +1925,30 @@ def dzliu_clean(dataset_ms,
     
     # 
     # 20210315 fix zero rest frequency
-    fix_zero_rest_frequency(dataset_ms)
+    #fix_zero_rest_frequency(dataset_ms)
     
     # 
     # 20220615 fix zero meas freq ref
-    fix_zero_meas_freq_ref(dataset_ms)
+    #fix_zero_meas_freq_ref(dataset_ms)
+	
+	# 
+	# 20230901 no need this anymore
+    #fix_zero_rest_frequency(dataset_ms)
     
     # 
     # Make line cube
     for i in range(num_lines):
         # 
         # Set output name for each line
-        line_ms = '%s_%s.ms'%(output_name, line_name[i])
-        line_dirty_cube = '%s_%s_dirty'%(output_name, line_name[i])
-        line_clean_cube = '%s_%s_clean'%(output_name, line_name[i])
+        line_name_suffix = re.sub(r'[^a-zA-Z0-9_]', r'_', line_name[i]).strip('_')
+        line_ms = '%s_%s.ms'%(output_name, line_name_suffix)
+        line_dirty_cube = '%s_%s_dirty'%(output_name, line_name_suffix)
+        line_clean_cube = '%s_%s_clean'%(output_name, line_name_suffix)
+        try:
+            lab_line_name, lab_line_freq = find_lab_line_name_and_freq(line_name[i])
+            reffreq = '%.6fGHz'%(lab_line_freq / (1.0 + galaxy_redshift))
+        except:
+            reffreq = None
         # 
         # Check existing files
         if overwrite:
@@ -1871,10 +1969,27 @@ def dzliu_clean(dataset_ms,
         else:
             # 
             # Split line data and make channel averaging
-            split_line_visibilities(dataset_ms, line_ms, galaxy_name, line_name[i], line_velocity[i], line_velocity_width[i], line_velocity_resolution[i])
+            split_line_visibilities(
+                dataset_ms = dataset_ms, 
+                output_ms = line_ms, 
+                galaxy_name = galaxy_name, 
+                galaxy_redshift = galaxy_redshift, 
+                line_name = line_name[i], 
+                line_velocity = line_velocity[i], 
+                line_velocity_width = line_velocity_width[i], 
+                line_velocity_resolution = line_velocity_resolution[i], 
+                spw = spw, 
+                timebin = timebin, 
+            )
         # 
         # Make dirty image
-        make_dirty_image(line_ms, line_dirty_cube, phasecenter = phasecenter, beamsize = beamsize, max_imsize = max_imsize)
+        make_dirty_image(line_ms, line_dirty_cube, 
+            phasecenter = phasecenter, 
+            beamsize = beamsize, 
+            max_imsize = max_imsize, 
+            weighting = weighting, robust = robust, uvtaper = uvtaper, 
+            #reffreq = reffreq, 
+        )
         #
         # Compute rms in the dirty image
         result_imstat_dict = imstat(line_dirty_cube+'.image')
@@ -1889,7 +2004,13 @@ def dzliu_clean(dataset_ms,
             threshold = result_imstat_dict['rms'][0] * line_clean_threshold #<TODO># 3-sigma
             # 
             # Make clean image
-            make_clean_image(line_ms, line_clean_cube, phasecenter = phasecenter, threshold = threshold, pblimit = 0.05, pbmask = 0.05, beamsize = beamsize, max_imsize = max_imsize)
+            make_clean_image(line_ms, line_clean_cube, 
+                phasecenter = phasecenter, threshold = threshold, 
+                pblimit = 0.05, pbmask = 0.05, 
+                beamsize = beamsize, max_imsize = max_imsize, 
+                weighting = weighting, robust = robust, uvtaper = uvtaper, 
+                #reffreq = reffreq, 
+            )
     
     # 
     # Make continuum image
@@ -1919,10 +2040,21 @@ def dzliu_clean(dataset_ms,
         else:
             # 
             # we need to find out line-free channels
-            split_continuum_visibilities(dataset_ms, continuum_ms, galaxy_name, galaxy_redshift = galaxy_redshift, line_name = line_name, line_velocity = line_velocity, line_velocity_width = line_velocity_width)
+            split_continuum_visibilities(dataset_ms, continuum_ms, galaxy_name, 
+                galaxy_redshift = galaxy_redshift, 
+                line_name = line_name, 
+                line_velocity = line_velocity, 
+                line_velocity_width = line_velocity_width, 
+                timebin = timebin, 
+            )
         # 
         # Make continuum
-        make_dirty_image_of_continuum(continuum_ms, continuum_dirty_cube, phasecenter = phasecenter, beamsize = beamsize, max_imsize = max_imsize)
+        make_dirty_image_of_continuum(continuum_ms, continuum_dirty_cube, 
+            phasecenter = phasecenter, 
+            beamsize = beamsize, 
+            max_imsize = max_imsize, 
+            weighting = weighting, robust = robust, uvtaper = uvtaper, 
+        )
         #
         # Compute rms in the dirty image
         result_imstat_dict = imstat(continuum_dirty_cube+'.image')
@@ -1936,7 +2068,12 @@ def dzliu_clean(dataset_ms,
             threshold = result_imstat_dict['rms'][0] * continuum_clean_threshold #<TODO># 3.5-sigma
             # 
             # Make clean image of the rough continuum 
-            make_clean_image_of_continuum(continuum_ms, continuum_clean_cube, phasecenter = phasecenter, threshold = threshold, pblimit = 0.05, pbmask = 0.05, beamsize = beamsize, max_imsize = max_imsize)
+            make_clean_image_of_continuum(continuum_ms, continuum_clean_cube, 
+                phasecenter = phasecenter, threshold = threshold, 
+                pblimit = 0.05, pbmask = 0.05, 
+                beamsize = beamsize, max_imsize = max_imsize, 
+                weighting = weighting, robust = robust, uvtaper = uvtaper, 
+            )
 
 
 
